@@ -912,6 +912,7 @@ a.plink{display:contents}
 .spot-photo[src*="spotlight-"]{object-position:100% 50%}
 @media (max-width:700px){.spot-stage .spot-off{width:74px;height:74px;right:16px;top:16px;font-size:1.25rem}.spot-stage .spot-off small{font-size:.54rem}}
 @media (max-width:960px){.spot-stage{min-height:0;aspect-ratio:1/1}}
+.sec-more[hidden]{display:none!important}
 </style>
 
 </head>
@@ -1056,6 +1057,7 @@ a.plink{display:contents}
       <label class="sort"><span>Sort by</span><select id="sortSel" aria-label="Sort fragrances"><option value="featured">Featured</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option><option value="sale">Biggest discount</option></select></label>
     </div>
     <div class="pwrap" id="pwrap"><div id="spotlight"></div><div class="grid" id="productGrid"></div></div>
+    <div class="sec-more" id="moreWrap" hidden style="margin-bottom:18px"><button type="button" class="btn btn-line" id="moreBtn">Load more fragrances</button></div>
     <div class="sec-more"><a class="btn btn-dark" href="shop.html">View all fragrances <i class="fa-solid fa-arrow-right-long"></i></a></div>
   </div>
 </section>
@@ -1610,7 +1612,7 @@ function sorted(list){
   return l;
 }
 function cardHTML(p, i=0){
-  return `<article class="card" data-card style="--h:${p.h};--i:${i}">
+  return `<article class="card" data-card style="--h:${p.h};--i:${i%8}">
     <div class="card-media">
       <div class="p-floor"></div>
       <a class="plink" href="${epUrl(p)}" tabindex="-1" aria-label="${p.name}">${imgTag(p.img,p.name,p.h,'class="p-photo"')}</a>
@@ -1642,12 +1644,26 @@ function spotHTML(p){
 function spotPick(){ // Editor's pick: first luxury best seller, else any best seller / luxury, else the first product (never crashes if a product was deleted)
   return PRODUCTS.find(p=>/baccarat/i.test(p.name))||PRODUCTS.find(p=>p.luxury&&p.best)||PRODUCTS.find(p=>p.best)||PRODUCTS.find(p=>p.luxury)||PRODUCTS[0]||null;
 }
+const PAGE_SIZE = 24; let shown = PAGE_SIZE;   // home page shows only 24 products at first; "Load more" adds 24 more
+function updateMore(total){
+  const w = $('#moreWrap'); if(!w) return;
+  const left = total - shown;
+  w.hidden = left <= 0;
+  if(left > 0) $('#moreBtn').textContent = 'Load more fragrances (' + left + ' more)';
+}
+function loadMore(){
+  const list = filtered(), g = $('#productGrid'), from = shown;
+  shown += PAGE_SIZE;
+  g.insertAdjacentHTML('beforeend', list.slice(from, shown).map((p,k)=>cardHTML(p, k)).join(''));
+  updateWish(); updateMore(list.length);
+}
 function renderProducts(){
+  shown = PAGE_SIZE;
   const list = filtered(), g = $('#productGrid');
   $('#spotlight').innerHTML = (filter==='all' && !query.trim() && sort==='featured') ? (spotPick() ? spotHTML(spotPick()) : '') : '';
-  g.innerHTML = list.length ? list.map(cardHTML).join('') : `<div class="empty"><h3 class="h2" style="font-size:2rem">No fragrances found</h3><p>Try another category or search term.</p></div>`;
+  g.innerHTML = list.length ? list.slice(0,shown).map(cardHTML).join('') : `<div class="empty"><h3 class="h2" style="font-size:2rem">No fragrances found</h3><p>Try another category or search term.</p></div>`;
   $$('#filters .chip').forEach(c => c.classList.toggle('active', c.dataset.f===filter));
-  updateWish();
+  updateWish(); updateMore(list.length);
 }
 function initProducts(){
   $$('#filters .chip').forEach(c=>{
@@ -1655,12 +1671,15 @@ function initProducts(){
     c.insertAdjacentHTML('beforeend', `<em>${n}</em>`);
   });
   $('#sortSel').addEventListener('change', e=>{ sort = e.target.value; renderProducts(); });
+  const mb = $('#moreBtn'); if(mb) mb.addEventListener('click', loadMore);
   const g = $('#productGrid'), pw = $('#pwrap');
   g.addEventListener('mousemove', e=>{ const c = e.target.closest('.card'); if(!c) return; const r = c.getBoundingClientRect(); c.style.setProperty('--px', ((e.clientX-r.left)/r.width*2-1).toFixed(2)); c.style.setProperty('--py', ((e.clientY-r.top)/r.height*2-1).toFixed(2)); });
   g.addEventListener('mouseout', e=>{ const c = e.target.closest('.card'); if(c && !c.contains(e.relatedTarget)){ c.style.setProperty('--px', 0); c.style.setProperty('--py', 0); } });
   if('IntersectionObserver' in window){
-    const io = new IntersectionObserver(es=>{ if(es[0].isIntersecting){ pw.classList.add('go'); io.disconnect(); } }, {threshold:.04});
+    /* FIX: 150 products = very tall grid, so a 4% threshold never fired (cards stayed invisible = white space). Now threshold 0 + safety timer. */
+    const io = new IntersectionObserver(es=>{ if(es.some(e=>e.isIntersecting)){ pw.classList.add('go'); io.disconnect(); } }, {threshold:0, rootMargin:'0px 0px 300px 0px'});
     io.observe(pw);
+    setTimeout(()=>pw.classList.add('go'), 2500);
   } else pw.classList.add('go');
 }
 
