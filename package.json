@@ -9,6 +9,7 @@
     "build": "node scripts/build.js"
   },
   "dependencies": {
+    "@vercel/blob": "^1.0.0",
     "express": "^4.21.2",
     "redis": "^4.7.0"
   }
