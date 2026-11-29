@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#faf8f5">
 <title>English Perfume | Product</title>
 <script src="js/ep-catalog.js"></script>
+<script src="/js/ep-brands.js"></script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
@@ -561,11 +562,11 @@ const im=(src,alt,h,v,x='')=>`<img src="${src}" alt="${String(alt).replace(/&/g,
 const rm=n=>`${CFG.currency} ${Number(n).toLocaleString('en-MY',{minimumFractionDigits:Number.isInteger(n)?0:2,maximumFractionDigits:2})}`;
 const $=(s,c=document)=>c.querySelector(s),$$=(s,c=document)=>[...c.querySelectorAll(s)];
 const byId=i=>PRODUCTS.find(p=>p.id===Number(i));
-const pid=(location.pathname.match(/-p(\d+)\/?$/)||[])[1]||new URLSearchParams(location.search).get('id');const p=byId(pid)||PRODUCTS[0];
+const p=byId(new URLSearchParams(location.search).get('id')||(location.pathname.match(/-p(\d+)\/?$/)||[])[1])||PRODUCTS[0];
+if(new URLSearchParams(location.search).get('id')&&window.epUrl&&history.replaceState)history.replaceState(null,'',epUrl(p));
 const imgs=gal(p),N=imgs.length,off=Math.round((1-p.price/p.was)*100);
 const CATN={men:"Men's Perfumes",women:"Women's Perfumes",unisex:'Unisex Fragrances'};
-/* when the server already added the search-engine tags (title, description, canonical), keep them */
-if(!document.querySelector('link[rel=canonical]')){document.title=`${p.name} | English Perfume`;const md=document.getElementById('metaDesc');if(md)md.content=`${p.name} – ${p.desc} Cash on Delivery across Malaysia.`;}
+if(!document.querySelector('link[rel=canonical]')){document.title=`${p.name} | English Perfume`;const md=$('#metaDesc')||document.querySelector('meta[name=description]');if(md)md.content=`${p.name} – ${p.desc} Cash on Delivery across Malaysia.`;}
 const stars='★'.repeat(Math.round(p.rating))+'☆'.repeat(5-Math.round(p.rating));
 const related=[...PRODUCTS.filter(x=>x.id!==p.id&&x.cat===p.cat),...PRODUCTS.filter(x=>x.id!==p.id&&x.cat!==p.cat)].slice(0,4);
 $('#app').innerHTML=`
@@ -586,12 +587,12 @@ $('#app').innerHTML=`
    <button class="btn btn-main" id="add"><i class="fa-solid fa-bag-shopping"></i> Add to cart</button></div>
   <button class="btn btn-now" id="buy" type="button"><i class="fa-solid fa-bolt"></i> Order now</button>
   <div class="assure"><div><i class="fa-solid fa-money-bill-wave"></i><b>Cash on delivery</b><small>Across Malaysia</small></div><div><i class="fa-solid fa-truck-fast"></i><b>Fast delivery</b><small>Free over RM 150</small></div><div><i class="fa-solid fa-shield-halved"></i><b>100% authentic</b><small>Premium quality</small></div></div>
-  <details open><summary>About this fragrance</summary><p>${p.desc} ${p.notes&&p.notes.length>1?`Crafted for long wear, it opens with ${p.notes[0].toLowerCase()} and settles into ${p.notes[p.notes.length-1].toLowerCase()}.`:'Crafted for long wear.'}</p></details>
+  <details open><summary>About this fragrance</summary><p>${p.desc} ${p.notes&&p.notes.length>1?`Crafted for long wear, it opens with ${String(p.notes[0]||'').toLowerCase()} and settles into ${String(p.notes[p.notes.length-1]||'').toLowerCase()}.`:'Crafted for long wear.'}</p></details>
   <details><summary>Delivery &amp; cash on delivery</summary><p>We deliver across Malaysia. Pay the courier in cash when your parcel arrives. Shipping is free on orders over RM 150, otherwise RM 8.</p></details>
   <details><summary>Care &amp; returns</summary><p>Store in a cool, dry place away from direct sunlight. If your parcel arrives damaged, message us on WhatsApp and we will sort it out.</p></details>
  </div>
 </section>
-<section class="rel"><h2>You may also like</h2><div class="grid">${related.map(r=>`<a class="card" href="product.html?id=${r.id}"><div class="im">${im(gal(r)[0],r.name,r.h,0,'loading="lazy"')}</div><h3>${r.name}</h3><p>${r.label}</p><p><b>${rm(r.price)}</b></p></a>`).join('')}</div></section>
+<section class="rel"><h2>You may also like</h2><div class="grid">${related.map(r=>`<a class="card" href="${epUrl(r)}"><div class="im">${im(gal(r)[0],r.name,r.h,0,'loading="lazy"')}</div><h3>${r.name}</h3><p>${r.label}</p><p><b>${rm(r.price)}</b></p></a>`).join('')}</div></section>
 <div class="bar"><b>${rm(p.price)}</b><button class="btn btn-main" id="add2"><i class="fa-solid fa-bag-shopping"></i> Add to cart</button></div>`;
 /* gallery */
 let cur=0;const main=$('#main'),stage=$('#stage');
@@ -633,8 +634,8 @@ $('#add').onclick=()=>add();$('#add2').onclick=()=>add();$('#buy').onclick=()=>a
 
   /* search panel */
   const ov=g('searchOv'), sIn=g('searchInput');
-  const hay=x=>[x.name,x.label,x.cat,x.notes.join(' '),x.luxury?'luxury':'',x.best?'best seller':''].join(' ').toLowerCase();
-  const mark=(name,q)=>{const t=q.trim(),i=name.toLowerCase().indexOf(t.toLowerCase());return(!t||i<0)?name:name.slice(0,i)+'<mark>'+name.slice(i,i+t.length)+'</mark>'+name.slice(i+t.length)};
+  const hay=x=>[x.name,x.label,x.cat,(x.notes||[]).join(' '),x.luxury?'luxury':'',x.best?'best seller':''].join(' ').toLowerCase();
+  const mark=(name,q)=>{name=String(name||'');const t=q.trim(),i=name.toLowerCase().indexOf(t.toLowerCase());return(!t||i<0)?name:name.slice(0,i)+'<mark>'+name.slice(i,i+t.length)+'</mark>'+name.slice(i+t.length)};
   const sItem=(x,q)=>`<div class="sp-item" data-pid="${x.id}" role="button" tabindex="0" aria-label="View ${x.name}">
     <div class="sp-ph">${im(x.img.replace('w=900','w=300'),x.name,x.h,0)}</div>
     <div class="sp-txt"><small>${x.label}</small><b>${mark(x.name,q)}</b><span class="sp-pr">${rm(x.price)}<s>${rm(x.was)}</s></span></div>
@@ -667,7 +668,7 @@ $('#add').onclick=()=>add();$('#add2').onclick=()=>add();$('#buy').onclick=()=>a
     const c=e.target.closest('[data-q]'); if(c){sIn.value=c.dataset.q;renderSearch();sIn.focus();return}
     if(e.target.closest('#spAll')) return searchGo();
     const ad=e.target.closest('[data-add]'); if(ad){e.stopPropagation();closeSearch();addFromSearch(Number(ad.dataset.add));return}
-    const it=e.target.closest('[data-pid]'); if(it) location.href='product.html?id='+it.dataset.pid;
+    const it=e.target.closest('[data-pid]'); if(it) location.href=epUrlById(it.dataset.pid);
   });
   ov.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.sp-item')){e.preventDefault();e.target.click()}});
 
@@ -681,5 +682,6 @@ $('#add').onclick=()=>add();$('#add2').onclick=()=>add();$('#buy').onclick=()=>a
   addEventListener('scroll',()=>{g('nav').classList.toggle('solid',scrollY>60);g('toTop').classList.toggle('show',scrollY>900)},{passive:true});
 })();
 </script>
+<script src="js/ep-reviews.js"></script>
 </body>
 </html>

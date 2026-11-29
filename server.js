@@ -45,6 +45,9 @@ async function loadCatalog(fresh) {
       if (c.products.some(x => Number(x.id) === Number(p.id) && x.name === p.name || x.name === p.name || (p.img && x.img === p.img))) continue;
       c.products.push({ ...JSON.parse(JSON.stringify(p)), id: next++ });
     }
+    for (const p of file.products) { // also fill in the brand of products that were saved without one (used for Google product data)
+      const x = c.products.find(q => q.name === p.name); if (x && !x.brand && p.brand) x.brand = p.brand;
+    }
     c.version = file.version; await store.set('catalog', c);
   }
   applyCatalog(c); return c;
@@ -218,6 +221,75 @@ app.use('/api/orders', (req, res, next) => {
 /* ===== PUBLIC: current product catalogue ===== */
 app.get('/api/catalog', async (req,res)=>{ await loadCatalog(); res.set('Cache-Control','no-store').json({products:CATALOG.products,config:CATALOG.config}); });
 
+/* ===== PUBLIC: customer reviews (only customers with a shipped/delivered order can write one; you approve each review in the admin panel) ===== */
+const shortName = n => { const w = String(n || '').trim().split(/\s+/).filter(Boolean); return w.length > 1 ? w[0] + ' ' + w[w.length - 1].charAt(0).toUpperCase() + '.' : (w[0] || 'Customer'); };
+const tailDigits = v => String(v || '').replace(/\D/g, '').slice(-8);
+
+app.get('/api/reviews', async (req, res) => {
+  const id = Number(req.query.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'bad id' });
+  const all = (await store.hall('reviews')).filter(r => r.productId === id && r.status === 'approved')
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const count = all.length;
+  const avg = count ? Math.round(all.reduce((t, r) => t + r.rating, 0) / count * 10) / 10 : 0;
+  const dist = [5, 4, 3, 2, 1].map(s => all.filter(r => r.rating === s).length);
+  res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60').json({
+    count, avg, dist,
+    reviews: all.slice(0, 50).map(r => ({ id: r.id, name: shortName(r.name), rating: r.rating, title: r.title, text: r.text, createdAt: r.createdAt, reply: r.reply || '' }))
+  });
+});
+
+app.post('/api/reviews', async (req, res) => {
+  const b = req.body || {};
+  if (b.website) return res.status(201).json({ ok: true });                                   // bot trap
+  if (!(await limit('review:' + req.ip, 6, 3600e3))) return res.status(429).json({ error: 'Too many attempts. Please try again later.' });
+  await loadCatalog();
+  const productId = Number(b.productId), rating = Math.round(Number(b.rating));
+  const name = str(b.name, 60), title = str(b.title, 80), text = str(b.text, 1000);
+  const raw = str(b.orderNo, 20).toUpperCase().replace(/\s+/g, '');
+  const orderNo = /^\d+$/.test(raw) ? 'EP-' + raw : raw;
+  const digits = str(b.phone, 25).replace(/\D/g, '');
+  if (!PRODUCTS.has(productId)) return res.status(400).json({ error: 'This product is not available.' });
+  if (name.length < 2) return res.status(400).json({ error: 'Please enter your name.' });
+  if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Please choose a star rating.' });
+  if (text.length < 10) return res.status(400).json({ error: 'Please write at least a short sentence about the fragrance.' });
+  const notFound = () => res.status(404).json({ error: "We couldn't match that order. Check the order number and the phone number you used at checkout." });
+  if (!/^EP-\d{1,8}$/.test(orderNo) || digits.length < 8) return notFound();
+  const oid = await store.hget('byno', orderNo);
+  const o = oid ? await store.hget('orders', oid) : null;
+  if (!o || tailDigits(o.customer && o.customer.phone) !== tailDigits(digits)) return notFound();
+  if (!(o.items || []).some(i => Number(i.productId) === productId)) return res.status(400).json({ error: 'This order does not include this product.' });
+  if (o.status !== 'shipped' && o.status !== 'delivered') return res.status(400).json({ error: 'You can write a review once your order has been shipped or delivered.' });
+  const existing = (await store.hall('reviews')).some(r => r.orderNo === orderNo && r.productId === productId);
+  if (existing) return res.status(409).json({ error: 'You have already reviewed this product for this order. Thank you!' });
+  const rv = { id: crypto.randomUUID(), productId, orderNo, name, rating, title, text, status: 'pending', createdAt: new Date().toISOString(), reply: '' };
+  await store.hset('reviews', rv.id, rv);
+  res.status(201).json({ ok: true });
+});
+
+app.get('/api/admin/reviews', auth, async (req, res) => {
+  await loadCatalog();
+  const list = (await store.hall('reviews')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+    .map(r => ({ ...r, productName: (PRODUCTS.get(r.productId) || {}).name || ('Product ' + r.productId) }));
+  res.json({ reviews: list });
+});
+app.patch('/api/admin/reviews/:id', auth, async (req, res) => {
+  const r = await store.hget('reviews', req.params.id);
+  if (!r) return res.status(404).json({ error: 'Review not found.' });
+  const b = req.body || {};
+  if (b.status !== undefined) {
+    if (!['pending', 'approved', 'hidden'].includes(b.status)) return res.status(400).json({ error: 'Bad status.' });
+    r.status = b.status;
+  }
+  if (b.reply !== undefined) r.reply = str(b.reply, 500);
+  await store.hset('reviews', r.id, r);
+  res.json({ ok: true, review: r });
+});
+app.delete('/api/admin/reviews/:id', auth, async (req, res) => {
+  await store.hdel('reviews', req.params.id);
+  res.json({ ok: true });
+});
+
 /* ===== PUBLIC: place an order ===== */
 app.post('/api/orders', async (req, res) => {
   // generous cap on raw attempts (typos, retries); the stricter cap below counts only real orders
@@ -297,12 +369,14 @@ app.post('/api/track', async (req, res) => {
 });
 
 /* ===== ADMIN PRODUCT MANAGEMENT (authenticated) ===== */
+const cleanImgs=a=>Array.isArray(a)?a.map(u=>str(u,2000)).filter(u=>/^(\/|https?:\/\/|images\/)/.test(u)).slice(0,8):[];
+
 app.get('/api/admin/products', auth, async (req,res)=>{ await loadCatalog(true); res.json({products:CATALOG.products, config:CATALOG.config}); });
-const cleanImages = a => (Array.isArray(a) ? a : []).map(u => str(u, 2000)).filter(u => /^(\/|https?:\/\/|images\/)/.test(u)).slice(0, 8);
 app.post('/api/admin/products', auth, async (req,res)=>{await loadCatalog(true);
   const b=req.body||{}; const name=str(b.name,120); const price=Number(b.price), id=Math.max(0,...CATALOG.products.map(p=>Number(p.id)||0))+1;
   if(name.length<2 || !Number.isFinite(price) || price<0) return res.status(400).json({error:'Product name and valid price are required.'});
-  const p={id,name,price,cat:['men','women','unisex'].includes(b.cat)?b.cat:'unisex',brand:str(b.brand,60),label:str(b.label,100),img:cleanImages(b.images)[0]||str(b.img,2000),images:cleanImages(b.images),was:Number(b.was)||0,active:b.active!==false,stock:Math.max(0,Math.floor(Number(b.stock)||0)),sku:str(b.sku,40),description:str(b.description,1000),best:!!b.best,luxury:!!b.luxury};
+  const p={id,name,price,cat:['men','women','unisex'].includes(b.cat)?b.cat:'unisex',brand:str(b.brand,60),label:str(b.label,100),img:str(b.img,2000),was:Number(b.was)||0,active:b.active!==false,stock:Math.max(0,Math.floor(Number(b.stock)||0)),sku:str(b.sku,40),description:str(b.description,1000),best:!!b.best,luxury:!!b.luxury};
+  { const im=cleanImgs(b.images); if(im.length){p.images=im;p.img=im[0];} }
   CATALOG.products.push(p); await persistCatalog(); res.status(201).json({product:p});
 });
 /* Bulk upload: the admin sends products in batches (photos are already uploaded one by one, so only their web addresses arrive here).
@@ -321,7 +395,7 @@ app.post('/api/admin/products/bulk', auth, async (req,res)=>{ await loadCatalog(
     if (name.length < 2 || !Number.isFinite(price) || price < 0) { results.push({ ref, status: 'invalid', error: 'Name and a valid price are required' }); continue; }
     if (skipDup && seen.has(key(name))) { results.push({ ref, status: 'skipped', error: 'A product with this name already exists' }); continue; }
     seen.add(key(name));
-    const images = cleanImages(b.images);
+    const images = cleanImgs(b.images);
     const p = { id: ++id, name, price, cat: ['men','women','unisex'].includes(b.cat) ? b.cat : 'unisex', brand: str(b.brand, 60), label: str(b.label, 100),
       img: images[0] || '', images, was: Math.max(0, Number(b.was) || 0), active: b.active !== false, stock: Math.max(0, Math.floor(Number(b.stock) || 0)),
       sku: str(b.sku, 40), description: str(b.description, 1000) || str(b.label, 100), best: !!b.best, luxury: !!b.luxury };
@@ -337,8 +411,7 @@ app.put('/api/admin/products/:id', auth, async (req,res)=>{await loadCatalog(tru
   if(b.cat!==undefined)p.cat=['men','women','unisex'].includes(b.cat)?b.cat:'unisex';
   if(b.was!==undefined)p.was=Math.max(0,Number(b.was)||0);
   for(const k of ['label','img','sku','description','brand'])if(b[k]!==undefined)p[k]=str(b[k], k==='img'?2000:k==='description'?1000:120);
-  if(b.images!==undefined){p.images=cleanImages(b.images);p.img=p.images[0]||'';}
-  if(b.active!==undefined)p.active=!!b.active;if(b.best!==undefined)p.best=!!b.best;if(b.luxury!==undefined)p.luxury=!!b.luxury;if(b.stock!==undefined)p.stock=Math.max(0,Math.floor(Number(b.stock)||0));
+  if(b.active!==undefined)p.active=!!b.active;if(b.images!==undefined){const im=cleanImgs(b.images); if(im.length){p.images=im;p.img=im[0];} else {delete p.images;p.img='';}} if(b.best!==undefined)p.best=!!b.best;if(b.luxury!==undefined)p.luxury=!!b.luxury;if(b.stock!==undefined)p.stock=Math.max(0,Math.floor(Number(b.stock)||0));
   await persistCatalog();res.json({product:p});
 });
 app.delete('/api/admin/products/:id', auth, async (req,res)=>{await loadCatalog(true);const id=Number(req.params.id);if(!PRODUCTS.has(id))return res.status(404).json({error:'Product not found'});CATALOG.products=CATALOG.products.filter(p=>Number(p.id)!==id);await persistCatalog();res.json({ok:true});});
@@ -566,7 +639,7 @@ app.get(/^\/([a-z0-9-]+)-p(\d+)$/, async (req, res) => {
   let html = await productTemplate(req);
   html = html.replace(/<!--SEO-START-->[\s\S]*?<!--SEO-END-->/g, '').replace(/<title>[\s\S]*?<\/title>/i, '')
     .replace(/<meta name="description"[^>]*>/i, '').replace(/<meta name="robots"[^>]*>/i, '')
-    .replace('</head>', productSeo(req, p) + '\n</head>');
+    .replace('</head>', () => productSeo(req, p) + '\n</head>');   // function form: a "$&" or "$'" inside a product name can never garble the page
   res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=600' }).send(html);
 });
 
@@ -597,7 +670,7 @@ app.get('/api/health', async (req, res) => {
       BLOB_READ_WRITE_TOKEN: has('BLOB_READ_WRITE_TOKEN'), BLOB_PUBLIC_BASE: has('BLOB_PUBLIC_BASE')
     }
   };
-  try { await store.set('health', { at: new Date().toISOString() }); out.database = 'working'; out.adminAccountCreated = !!(await store.get('admin')); }
+  try { await store.set('health', { at: new Date().toISOString() }); out.database = 'working'; out.adminAccountCreated = !!(await store.get('admin')); const ol = await store.hall('orders'); out.ordersInDatabase = ol.length; out.lastOrderNo = ol.map(o => o.orderNo).sort().pop() || null; }
   catch (e) { out.database = 'NOT working: ' + store.safeMsg(e); }
   res.set('Cache-Control', 'no-store').json(out);
 });
